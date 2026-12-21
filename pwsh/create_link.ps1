@@ -120,5 +120,9 @@ if ((Test-DeveloperModeEnabled) -or (Test-IsElevated)) {
 } else {
     Write-Warning "Developer Mode is not enabled and this session isn't elevated. Requesting elevation (you'll see a UAC prompt)..."
     $argList = "-NonInteractive -File `"$PSCommandPath`" -Target `"$resolvedTarget`" -Path `"$linkPath`""
-    Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait
+    $process = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
+    if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $linkPath)) {
+        Write-Error "Elevation failed or symlink was not created at: $linkPath"
+        exit 1
+    }
 }
