@@ -218,13 +218,13 @@ foreach ($item in $contextMenuItems) {
     & $installer -SkipExplorerRestart
 }
 
-Restart-WindowsExplorer
-
-
 # ── Windows Terminal integration ─────────────────────────────────────────────
 
 Write-Host "`nConfiguring Windows Terminal..." -ForegroundColor Cyan
 Add-WindowsTerminalSafeUriScheme -Scheme 'vscode'
+
+Write-Host "`nConfiguring Windows 11 context menu mode..." -ForegroundColor Cyan
+Enable-ClassicContextMenu
 
 # ── Final dialog ─────────────────────────────────────────────────────────────
 
@@ -234,7 +234,7 @@ if ($pathUpdated) {
     Write-Host "`nSetup complete. Restart your terminal for PATH changes to take effect." -ForegroundColor Cyan
     [System.Windows.Forms.MessageBox]::Show(
         "Setup complete.`n`nPATH has been updated — please restart your terminal (e.g. ConEmu, Windows Terminal, or Command Prompt) for the changes to take effect.",
-        't2-devtools Setup',
+        'gt-devtools Setup',
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
     ) | Out-Null
@@ -242,7 +242,7 @@ if ($pathUpdated) {
     Write-Host "`nSetup complete. Context menu entries updated." -ForegroundColor Cyan
     [System.Windows.Forms.MessageBox]::Show(
         "Setup complete. Context menu entries have been updated.`n`nPATH was already configured — no terminal restart needed.",
-        't2-devtools Setup',
+        'gt-devtools Setup',
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
     ) | Out-Null

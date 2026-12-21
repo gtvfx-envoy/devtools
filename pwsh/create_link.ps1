@@ -80,8 +80,50 @@ function Test-IsElevated {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function ConvertTo-UncPath {
+    <#
+    .SYNOPSIS
+        Converts a mapped drive path to a UNC path when a mapping is available.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    if ($Path.Length -lt 2 -or $Path[1] -ne ':') {
+        return $Path
+    }
+
+    $drive = $Path.Substring(0, 2).ToUpperInvariant()
+    $remainder = $Path.Substring(2)
+    $uncRoot = $null
+
+    try {
+        $uncRoot = (Get-CimInstance -ClassName Win32_MappedLogicalDisk `
+            -Filter "DeviceID='$drive'" -ErrorAction Stop).ProviderName
+    } catch {
+        $uncRoot = $null
+    }
+
+    if (-not $uncRoot) {
+        $driveLetter = $drive.Substring(0, 1)
+        $networkKey = "HKCU:\Network\$driveLetter"
+        $uncRoot = (Get-ItemProperty -LiteralPath $networkKey `
+            -Name 'RemotePath' -ErrorAction SilentlyContinue)?.RemotePath
+    }
+
+    if (-not $uncRoot) {
+        return $Path
+    }
+
+    return ($uncRoot.TrimEnd('\') + $remainder)
+}
+
 # Resolve target to an absolute path and verify it exists
-$resolvedTarget = (Resolve-Path $Target -ErrorAction Stop).ProviderPath
+$resolvedTarget = ConvertTo-UncPath `
+    -Path (Resolve-Path $Target -ErrorAction Stop).ProviderPath
 
 # Determine the symlink path
 if ($Path) {
@@ -90,6 +132,7 @@ if ($Path) {
     $targetLeaf = Split-Path -Leaf $resolvedTarget
     $linkPath   = Join-Path (Get-Location) $targetLeaf
 }
+$linkPath = ConvertTo-UncPath -Path $linkPath
 
 # Create parent directory if it doesn't already exist
 $parentDir = Split-Path -Parent $linkPath
@@ -119,10 +162,22 @@ if ((Test-DeveloperModeEnabled) -or (Test-IsElevated)) {
     }
 } else {
     Write-Warning "Developer Mode is not enabled and this session isn't elevated. Requesting elevation (you'll see a UAC prompt)..."
-    $argList = "-NonInteractive -File `"$PSCommandPath`" -Target `"$resolvedTarget`" -Path `"$linkPath`""
-    $process = Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait -PassThru
-    if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $linkPath)) {
-        Write-Error "Elevation failed or symlink was not created at: $linkPath"
+    $scriptPath = ConvertTo-UncPath -Path $PSCommandPath
+    $argList = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`" -Target `"$resolvedTarget`" -Path `"$linkPath`""
+    $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs `
+        -ArgumentList $argList -Wait -PassThru
+    if ($null -eq $process) {
+        Write-Error "Elevation was cancelled or the elevated process could not be started."
         exit 1
     }
+    if ($process.ExitCode -ne 0) {
+        Write-Error "Elevated symlink creation failed with exit code $($process.ExitCode)."
+        exit $process.ExitCode
+    }
+    if (-not (Test-Path -LiteralPath $linkPath)) {
+        Write-Error "Elevated process completed but the symlink was not created: $linkPath"
+        exit 1
+    }
+    Write-Host "Created symlink   : $linkPath"
+    Write-Host "          -> $resolvedTarget"
 }

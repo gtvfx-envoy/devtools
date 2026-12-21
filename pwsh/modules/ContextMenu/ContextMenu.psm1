@@ -195,9 +195,59 @@ function Restart-WindowsExplorer {
 }
 
 
+function Enable-ClassicContextMenu {
+    <#
+    .SYNOPSIS
+        Enables the Windows 10-style full context menu in Windows 11.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $classicMenuKey = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'
+    try {
+        if (-not (Test-Path -LiteralPath $classicMenuKey)) {
+            New-Item -Path $classicMenuKey -Force | Out-Null
+        }
+        Set-ItemProperty -LiteralPath $classicMenuKey -Name '(default)' -Value ''
+        Write-Host "  [+] Enabled classic context menu." -ForegroundColor Green
+        Restart-WindowsExplorer
+    }
+    catch {
+        Write-Error "  [!] Failed to enable classic context menu: $_"
+    }
+}
+
+
+function Disable-ClassicContextMenu {
+    <#
+    .SYNOPSIS
+        Restores the Windows 11 modern context menu.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $classicMenuKey = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}'
+    try {
+        if (Test-Path -LiteralPath $classicMenuKey) {
+            Remove-Item -LiteralPath $classicMenuKey -Recurse -Force
+            Write-Host "  [-] Disabled classic context menu." -ForegroundColor Yellow
+            Restart-WindowsExplorer
+        }
+        else {
+            Write-Host "  [=] Classic context menu already disabled." -ForegroundColor DarkGray
+        }
+    }
+    catch {
+        Write-Error "  [!] Failed to disable classic context menu: $_"
+    }
+}
+
+
 Export-ModuleMember -Function @(
     'Register-ContextMenuItem'
     'Unregister-ContextMenuItem'
     'Test-ContextMenuItem'
+    'Enable-ClassicContextMenu'
+    'Disable-ClassicContextMenu'
     'Restart-WindowsExplorer'
 )

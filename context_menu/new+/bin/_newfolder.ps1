@@ -34,24 +34,15 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 
-function script:Get-UniqueFolderName {
+function script:New-UniqueFolder {
     <#
     .SYNOPSIS
-        Returns a folder name under $Directory that does not already exist.
+        Atomically reserves and creates a unique folder name.
 
     .DESCRIPTION
-        Starts at "$BaseName" and falls back to "$BaseName (2)", "$BaseName (3)",
-        etc., mirroring Explorer's own collision-avoidance naming for new items.
-
-    .PARAMETER Directory
-        The directory to check for name collisions in.
-
-    .PARAMETER BaseName
-        The preferred base name, tried first with no suffix.
-
-    .OUTPUTS
-        string: A folder name that did not collide in $Directory at check time.
-
+        Uses a temporary marker file inside each candidate directory to resolve
+        simultaneous folder creation. A process that loses the name race increments
+        to the next available suffix.
     #>
     param(
         [Parameter(Mandatory)]
@@ -61,16 +52,42 @@ function script:Get-UniqueFolderName {
         [string]$BaseName
     )
 
-    $candidate = $BaseName
     $suffix = 1
-    while (Test-Path -LiteralPath (Join-Path $Directory $candidate)) {
-        $suffix++
-        $candidate = "$BaseName ($suffix)"
-        if ($suffix -gt 999) {
-            throw "Could not find an available '$BaseName' name in '$Directory'."
+    while ($suffix -le 999) {
+        $candidate = if ($suffix -eq 1) {
+            $BaseName
+        } else {
+            "$BaseName ($suffix)"
+        }
+        $candidatePath = Join-Path $Directory $candidate
+
+        if (Test-Path -LiteralPath $candidatePath) {
+            $suffix++
+            continue
+        }
+
+        try {
+            [System.IO.Directory]::CreateDirectory($candidatePath) | Out-Null
+            $markerPath = Join-Path $candidatePath '.gt-devtools-create-lock'
+            $marker = [System.IO.File]::Open(
+                $markerPath,
+                [System.IO.FileMode]::CreateNew,
+                [System.IO.FileAccess]::Write,
+                [System.IO.FileShare]::None
+            )
+            $marker.Dispose()
+            Remove-Item -LiteralPath $markerPath -Force
+            return $candidate
+        }
+        catch [System.IO.IOException] {
+            $suffix++
+        }
+        catch {
+            throw
         }
     }
-    return $candidate
+
+    throw "Could not find an available '$BaseName' name in '$Directory'."
 }
 
 
@@ -144,14 +161,7 @@ try {
         exit 0
     }
 
-    $folderName = script:Get-UniqueFolderName -Directory $Path -BaseName 'New Folder'
-    $newFolderPath = Join-Path $Path $folderName
-
-    # New-Item has no -LiteralPath parameter, and its -Path parameter can
-    # misinterpret wildcard characters (e.g. '[', ']') that are otherwise
-    # perfectly legal in folder names. [IO.Directory]::CreateDirectory() creates
-    # the path exactly as given, with no wildcard interpretation.
-    [System.IO.Directory]::CreateDirectory($newFolderPath) | Out-Null
+    $folderName = script:New-UniqueFolder -Directory $Path -BaseName 'New Folder'
 
     try {
         script:Invoke-BestEffortRename -Directory $Path -ItemName $folderName
