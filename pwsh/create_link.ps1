@@ -110,8 +110,11 @@ function ConvertTo-UncPath {
     if (-not $uncRoot) {
         $driveLetter = $drive.Substring(0, 1)
         $networkKey = "HKCU:\Network\$driveLetter"
-        $uncRoot = (Get-ItemProperty -LiteralPath $networkKey `
-            -Name 'RemotePath' -ErrorAction SilentlyContinue)?.RemotePath
+        $networkProperties = Get-ItemProperty -LiteralPath $networkKey `
+            -Name 'RemotePath' -ErrorAction SilentlyContinue
+        if ($networkProperties) {
+            $uncRoot = $networkProperties.RemotePath
+        }
     }
 
     if (-not $uncRoot) {

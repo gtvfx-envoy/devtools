@@ -60,23 +60,31 @@ function script:New-UniqueFolder {
             "$BaseName ($suffix)"
         }
         $candidatePath = Join-Path $Directory $candidate
+        $lockPath = Join-Path $Directory ".$candidate.gt-devtools-create-lock"
 
         if (Test-Path -LiteralPath $candidatePath) {
             $suffix++
             continue
         }
 
+        $lockFile = $null
         try {
-            [System.IO.Directory]::CreateDirectory($candidatePath) | Out-Null
-            $markerPath = Join-Path $candidatePath '.gt-devtools-create-lock'
-            $marker = [System.IO.File]::Open(
-                $markerPath,
+            $lockFile = [System.IO.File]::Open(
+                $lockPath,
                 [System.IO.FileMode]::CreateNew,
                 [System.IO.FileAccess]::Write,
                 [System.IO.FileShare]::None
             )
-            $marker.Dispose()
-            Remove-Item -LiteralPath $markerPath -Force
+
+            if (Test-Path -LiteralPath $candidatePath) {
+                $suffix++
+                continue
+            }
+
+            [System.IO.Directory]::CreateDirectory($candidatePath) | Out-Null
+            if (-not (Test-Path -LiteralPath $candidatePath -PathType Container)) {
+                throw "Failed to create folder: $candidatePath"
+            }
             return $candidate
         }
         catch [System.IO.IOException] {
@@ -84,6 +92,14 @@ function script:New-UniqueFolder {
         }
         catch {
             throw
+        }
+        finally {
+            if ($lockFile) {
+                $lockFile.Dispose()
+            }
+            if (Test-Path -LiteralPath $lockPath) {
+                Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 

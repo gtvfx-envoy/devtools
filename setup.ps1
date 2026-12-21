@@ -65,21 +65,113 @@ function Add-WindowsTerminalSafeUriScheme {
         return
     }
 
+    function script:Mask-JsoncComments {
+        param([Parameter(Mandatory)][string]$Text)
+
+        $masked = $Text.ToCharArray()
+        $length = $masked.Length
+        $index = 0
+        $inString = $false
+
+        while ($index -lt $length) {
+            $character = $masked[$index]
+            if ($inString) {
+                if ($character -eq '\' -and $index + 1 -lt $length) {
+                    $index += 2
+                    continue
+                }
+                if ($character -eq '"') {
+                    $inString = $false
+                }
+                $index++
+                continue
+            }
+
+            if ($character -eq '"') {
+                $inString = $true
+                $index++
+                continue
+            }
+            if ($character -eq '/' -and $index + 1 -lt $length -and $masked[$index + 1] -eq '/') {
+                while ($index -lt $length -and $masked[$index] -ne "`r" -and $masked[$index] -ne "`n") {
+                    $masked[$index] = ' '
+                    $index++
+                }
+                continue
+            }
+            if ($character -eq '/' -and $index + 1 -lt $length -and $masked[$index + 1] -eq '*') {
+                $masked[$index] = ' '
+                $masked[$index + 1] = ' '
+                $index += 2
+                while ($index + 1 -lt $length) {
+                    if ($masked[$index] -eq '*' -and $masked[$index + 1] -eq '/') {
+                        $masked[$index] = ' '
+                        $masked[$index + 1] = ' '
+                        $index += 2
+                        break
+                    }
+                    $masked[$index] = ' '
+                    $index++
+                }
+                continue
+            }
+            $index++
+        }
+        return (-join $masked)
+    }
+
+    function script:Find-MatchingBracket {
+        param(
+            [Parameter(Mandatory)][string]$Text,
+            [Parameter(Mandatory)][int]$StartIndex
+        )
+
+        $depth = 0
+        $inString = $false
+        for ($index = $StartIndex; $index -lt $Text.Length; $index++) {
+            $character = $Text[$index]
+            if ($inString) {
+                if ($character -eq '\' -and $index + 1 -lt $Text.Length) {
+                    $index++
+                    continue
+                }
+                if ($character -eq '"') {
+                    $inString = $false
+                }
+                continue
+            }
+            if ($character -eq '"') {
+                $inString = $true
+            } elseif ($character -eq '[') {
+                $depth++
+            } elseif ($character -eq ']') {
+                $depth--
+                if ($depth -eq 0) {
+                    return $index
+                }
+            }
+        }
+        return -1
+    }
+
     foreach ($path in $settingsPaths) {
         try {
             $raw = Get-Content -Raw -LiteralPath $path
-
-            # Detect current state with a targeted regex rather than parsing the
-            # file as JSON. Windows Terminal's settings.json is JSONC (// and /* */
-            # comments, trailing commas) and, crucially, contains "//" inside string
-            # values like "https://..." — naive comment stripping corrupts it.
-            $propMatch = [regex]::Match($raw, '"safeUriSchemes"\s*:\s*\[(.*?)\]',
+            $masked = script:Mask-JsoncComments -Text $raw
+            $propMatch = [regex]::Match($masked, '"safeUriSchemes"\s*:\s*\[',
                 [System.Text.RegularExpressions.RegexOptions]::Singleline)
             $hasProp = $propMatch.Success
 
             $alreadyTrusted = $false
             if ($hasProp) {
-                $trusted = [regex]::Matches($propMatch.Groups[1].Value, '"([^"]*)"') |
+                $arrayStart = $masked.IndexOf('[', $propMatch.Index)
+                $arrayEnd = script:Find-MatchingBracket -Text $masked -StartIndex $arrayStart
+                $arrayText = if ($arrayEnd -ge 0) {
+                    $masked.Substring($arrayStart + 1, $arrayEnd - $arrayStart - 1)
+                } else {
+                    ''
+                }
+                $trusted = [regex]::Matches($arrayText, '"([^"]*)"') |
                     ForEach-Object { $_.Groups[1].Value }
                 if ($trusted -contains $Scheme) { $alreadyTrusted = $true }
             }
@@ -93,12 +185,10 @@ function Add-WindowsTerminalSafeUriScheme {
             Copy-Item -LiteralPath $path -Destination $backup -Force
 
             if ($hasProp) {
-                # Insert the scheme just after the array's opening bracket.
-                $replacement = '$1 "' + $Scheme + '",'
-                $new = [regex]::Replace($raw, '("safeUriSchemes"\s*:\s*\[)', $replacement, 1)
+                $arrayStart = $masked.IndexOf('[', $propMatch.Index)
+                $new = $raw.Insert($arrayStart + 1, " `"$Scheme`",")
             } else {
-                # Insert a new property right after the root opening brace.
-                $idx = $raw.IndexOf('{')
+                $idx = $masked.IndexOf('{')
                 if ($idx -lt 0) {
                     Write-Host "  [!] Could not locate JSON root in $path; skipped." -ForegroundColor Red
                     continue
@@ -106,6 +196,16 @@ function Add-WindowsTerminalSafeUriScheme {
                 $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
                 $insert = "$nl    `"safeUriSchemes`": [ `"$Scheme`" ],"
                 $new = $raw.Substring(0, $idx + 1) + $insert + $raw.Substring($idx + 1)
+            }
+
+            $validatedMask = script:Mask-JsoncComments -Text $new
+            $jsonText = [regex]::Replace($validatedMask, ',\s*([}\]])', '$1',
+                [System.Text.RegularExpressions.RegexOptions]::Singleline)
+            try {
+                ConvertFrom-Json -InputObject $jsonText | Out-Null
+            } catch {
+                Write-Host "  [!] Refusing to write invalid JSONC after edit: $path" -ForegroundColor Red
+                continue
             }
 
             # Write UTF-8 without BOM to match Windows Terminal's own format.
@@ -138,7 +238,13 @@ $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
 $currentEntries = [System.Collections.Generic.List[string]]($userPath -split ';' | Where-Object { $_ -ne '' })
 
 # Remove stale entries from a previous install at a different location
-$previousRoot = (Get-ItemProperty -Path $registryKey -Name 'InstallPath' -ErrorAction SilentlyContinue)?.InstallPath
+$previousRootProperties = Get-ItemProperty -Path $registryKey `
+    -Name 'InstallPath' -ErrorAction SilentlyContinue
+$previousRoot = if ($previousRootProperties) {
+    $previousRootProperties.InstallPath
+} else {
+    $null
+}
 if ($previousRoot -and $previousRoot -ne $PSScriptRoot) {
     foreach ($stale in @('pwsh', 'cmd') | ForEach-Object { Join-Path $previousRoot $_ }) {
         if ($currentEntries.Remove($stale)) {
@@ -147,7 +253,8 @@ if ($previousRoot -and $previousRoot -ne $PSScriptRoot) {
     }
     # Clean up stale PSModulePath entry
     $stalModules = Join-Path $previousRoot 'pwsh\modules'
-    $userModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'User') ?? ''
+    $userModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'User')
+    if ($null -eq $userModulePath) { $userModulePath = '' }
     if ($userModulePath -like "*$stalModules*") {
         $cleaned = ($userModulePath -split ';' | Where-Object { $_ -ne $stalModules }) -join ';'
         [Environment]::SetEnvironmentVariable('PSModulePath', $cleaned, 'User')
@@ -170,7 +277,8 @@ if ($pathUpdated -or ($previousRoot -and $previousRoot -ne $PSScriptRoot)) {
 }
 
 # Persist pwsh\modules\ in user PSModulePath so Import-Module ContextMenu works in any session
-$userModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'User') ?? ''
+$userModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'User')
+if ($null -eq $userModulePath) { $userModulePath = '' }
 if ($userModulePath -notlike "*$modulesPath*") {
     $newModulePath = if ($userModulePath) { "$modulesPath;$userModulePath" } else { $modulesPath }
     [Environment]::SetEnvironmentVariable('PSModulePath', $newModulePath, 'User')
