@@ -23,7 +23,7 @@ $entries = @(
         Name        = 'Copy As Path'
         DisplayName = 'Copy As Path'
         Command     = 'cmd.exe /d /c echo %1| clip'
-        Icon        = "$iconRoot\gtvfx.ico"
+        Icon        = "$iconRoot\gt.ico"
         Scopes      = @('File', 'Directory')
     },
     @{
