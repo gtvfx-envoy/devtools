@@ -312,7 +312,7 @@ directly.
 | `normpath.py` | Normalize a file path between Windows and Unix formats. Reads from the Windows clipboard when no `--path` argument is given; writes result back to clipboard. CLI built with `click`. |
 | `persistent_copy.py` | Robust file copy with retry logic for network or locked files |
 | `print_env.py` | Pretty-print environment variables |
-| `cleanup_branches.py` | Run `blgit cleanup` on every local git repo found via `gt.gitutils`. Reports per-repo pass/fail |
+| `cleanup_branches.py` | Run `blgit cleanup` on every local git repo found via `gtvfx.gitutils`. Reports per-repo pass/fail |
 | `repos_to_main.py` | Iterate all local repos and switch any that are not on `main` to `main`, then pull |
 
 **`normpath.py` usage:**

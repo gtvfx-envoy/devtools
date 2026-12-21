@@ -10,9 +10,9 @@
     directory, named after the leaf folder of -Target.
 
     Example (auto-path):
-        Target : V:\repo\gt\contrib\unreal_qt\py\unreal_qt
-        CWD    : V:\some\place
-        Link   : V:\some\place\unreal_qt -> <Target>
+        Target : Z:\repo\t2\contrib\unreal_qt\py\unreal_qt
+        CWD    : Z:\some\place
+        Link   : Z:\some\place\unreal_qt -> <Target>
 
 .PARAMETER Target
     The file or directory the symlink should point to.
@@ -23,11 +23,11 @@
 
 .EXAMPLE
     # Auto-derive the link location from the current directory
-    .\create_link.ps1 -Target V:\repo\gt\contrib\unreal_qt\py\unreal_qt
+    .\create_link.ps1 -Target Z:\repo\t2\contrib\unreal_qt\py\unreal_qt
 
 .EXAMPLE
     # Provide an explicit link path
-    .\create_link.ps1 -Target V:\repo\gt\contrib\unreal_qt\py\unreal_qt -Path C:\links\unreal_qt
+    .\create_link.ps1 -Target Z:\repo\t2\contrib\unreal_qt\py\unreal_qt -Path C:\links\unreal_qt
 #>
 param(
     [Parameter(Mandatory, HelpMessage="Path to the target file or directory.")]
@@ -36,6 +36,49 @@ param(
     [Parameter(HelpMessage="Full path for the symlink. Defaults to <CWD>\<TargetLeaf>.")]
     [string]$Path
 )
+
+function Test-DeveloperModeEnabled {
+    <#
+    .SYNOPSIS
+        Returns $true if Windows Developer Mode is enabled.
+
+    .DESCRIPTION
+        Developer Mode grants the "Create symbolic links" privilege to
+        standard (non-admin) users. Checking this up front lets symlink
+        creation skip straight to elevation only when it's actually
+        necessary, instead of always attempting non-elevated first and
+        reacting to the failure.
+
+    .OUTPUTS
+        bool: $true if Developer Mode is enabled.
+
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    $key = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue
+    return [bool]($key -and $key.AllowDevelopmentWithoutDevLicense -eq 1)
+}
+
+
+function Test-IsElevated {
+    <#
+    .SYNOPSIS
+        Returns $true if the current process is running with administrator rights.
+
+    .OUTPUTS
+        bool: $true if elevated.
+
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
 
 # Resolve target to an absolute path and verify it exists
 $resolvedTarget = (Resolve-Path $Target -ErrorAction Stop).ProviderPath
@@ -61,25 +104,21 @@ if (Test-Path $linkPath) {
     exit 1
 }
 
-# Create the symbolic link
-try {
-    New-Item -ItemType SymbolicLink -Path $linkPath -Target $resolvedTarget -ErrorAction Stop | Out-Null
-    Write-Host "Created symlink   : $linkPath"
-    Write-Host "          -> $resolvedTarget"
-} catch [UnauthorizedAccessException] {
-    Write-Warning "Insufficient privileges. Re-launching as Administrator..."
-    # Embed the New-Item call inline via -EncodedCommand so the elevated
-    # session does not need to resolve the script file — mapped drives
-    # (e.g. V:\) are not available to the elevated token.
-    $escapedLink   = $linkPath.Replace("'", "''")
-    $escapedTarget = $resolvedTarget.Replace("'", "''")
-    $inner   = "New-Item -ItemType SymbolicLink -Path '$escapedLink' -Target '$escapedTarget' -ErrorAction Stop | Out-Null"
-    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($inner))
-    Start-Process powershell -Verb RunAs -ArgumentList "-NonInteractive -EncodedCommand $encoded" -Wait
-    if (Test-Path $linkPath) {
+# Create the symbolic link. Developer Mode or an already-elevated session
+# both grant the "Create symbolic links" privilege without a UAC prompt --
+# check for either up front rather than reactively elevating on failure, so
+# an already-elevated caller never gets hit with a redundant second prompt.
+if ((Test-DeveloperModeEnabled) -or (Test-IsElevated)) {
+    try {
+        New-Item -ItemType SymbolicLink -Path $linkPath -Target $resolvedTarget -ErrorAction Stop | Out-Null
         Write-Host "Created symlink   : $linkPath"
         Write-Host "          -> $resolvedTarget"
-    } else {
-        Write-Error "Elevation succeeded but symlink was not created at: $linkPath"
+    } catch {
+        Write-Error "Failed to create symlink: $_"
+        exit 1
     }
+} else {
+    Write-Warning "Developer Mode is not enabled and this session isn't elevated. Requesting elevation (you'll see a UAC prompt)..."
+    $argList = "-NonInteractive -File `"$PSCommandPath`" -Target `"$resolvedTarget`" -Path `"$linkPath`""
+    Start-Process powershell -Verb RunAs -ArgumentList $argList -Wait
 }

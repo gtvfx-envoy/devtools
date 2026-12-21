@@ -22,6 +22,103 @@
 
 $ErrorActionPreference = 'Stop'
 
+function Add-WindowsTerminalSafeUriScheme {
+    <#
+    .SYNOPSIS
+        Whitelists a URI scheme in Windows Terminal's settings.json.
+
+    .DESCRIPTION
+        Adds the given scheme to the "safeUriSchemes" array so Windows Terminal
+        opens matching hyperlinks (e.g. the "vscode://" links emitted by
+        t2search) without the generic "this link may be unsafe" prompt.
+
+        Idempotent and non-destructive:
+          - Skips silently if Windows Terminal isn't installed.
+          - No-ops if the scheme is already trusted.
+          - Backs up settings.json before writing.
+          - Edits the file as text so existing comments/formatting are preserved
+            (no full JSON reserialize).
+
+    .PARAMETER Scheme
+        The URI scheme to trust (without "://"). Defaults to 'vscode'.
+
+    .EXAMPLE
+        Add-WindowsTerminalSafeUriScheme -Scheme 'vscode'
+
+    .OUTPUTS
+        None.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [string]$Scheme = 'vscode'
+    )
+
+    $settingsPaths = @(
+        (Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'),
+        (Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json'),
+        (Join-Path $env:APPDATA 'Microsoft\Windows Terminal\settings.json')
+    ) | Where-Object { Test-Path -LiteralPath $_ }
+
+    if (-not $settingsPaths) {
+        Write-Host "  [=] Windows Terminal not detected; skipped safeUriSchemes update." -ForegroundColor Yellow
+        return
+    }
+
+    foreach ($path in $settingsPaths) {
+        try {
+            $raw = Get-Content -Raw -LiteralPath $path
+
+            # Detect current state with a targeted regex rather than parsing the
+            # file as JSON. Windows Terminal's settings.json is JSONC (// and /* */
+            # comments, trailing commas) and, crucially, contains "//" inside string
+            # values like "https://..." — naive comment stripping corrupts it.
+            $propMatch = [regex]::Match($raw, '"safeUriSchemes"\s*:\s*\[(.*?)\]',
+                [System.Text.RegularExpressions.RegexOptions]::Singleline)
+            $hasProp = $propMatch.Success
+
+            $alreadyTrusted = $false
+            if ($hasProp) {
+                $trusted = [regex]::Matches($propMatch.Groups[1].Value, '"([^"]*)"') |
+                    ForEach-Object { $_.Groups[1].Value }
+                if ($trusted -contains $Scheme) { $alreadyTrusted = $true }
+            }
+
+            if ($alreadyTrusted) {
+                Write-Host "  [=] Windows Terminal already trusts '$Scheme': $path" -ForegroundColor Yellow
+                continue
+            }
+
+            $backup = "$path.bak_$(Get-Date -Format yyyyMMdd_HHmmss)"
+            Copy-Item -LiteralPath $path -Destination $backup -Force
+
+            if ($hasProp) {
+                # Insert the scheme just after the array's opening bracket.
+                $replacement = '$1 "' + $Scheme + '",'
+                $new = [regex]::Replace($raw, '("safeUriSchemes"\s*:\s*\[)', $replacement, 1)
+            } else {
+                # Insert a new property right after the root opening brace.
+                $idx = $raw.IndexOf('{')
+                if ($idx -lt 0) {
+                    Write-Host "  [!] Could not locate JSON root in $path; skipped." -ForegroundColor Red
+                    continue
+                }
+                $nl = if ($raw.Contains("`r`n")) { "`r`n" } else { "`n" }
+                $insert = "$nl    `"safeUriSchemes`": [ `"$Scheme`" ],"
+                $new = $raw.Substring(0, $idx + 1) + $insert + $raw.Substring($idx + 1)
+            }
+
+            # Write UTF-8 without BOM to match Windows Terminal's own format.
+            [System.IO.File]::WriteAllText($path, $new, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Host "  [+] Trusted '$Scheme' scheme in Windows Terminal: $path" -ForegroundColor Green
+            Write-Host "      backup: $backup" -ForegroundColor DarkGray
+        }
+        catch {
+            Write-Host "  [!] Failed to update ${path}: $_" -ForegroundColor Red
+        }
+    }
+}
+
 $modulesPath = Join-Path $PSScriptRoot 'pwsh\modules'
 
 # Add pwsh\modules\ to PSModulePath for this session so Import-Module ContextMenu works
@@ -107,7 +204,7 @@ if ($existingRoot -ne $PSScriptRoot) {
 
 Write-Host "`nConfiguring context menu items..." -ForegroundColor Cyan
 
-$contextMenuItems = @('EnCode', 'CopyPathToClipboard', 'to_unix_to_windows')
+$contextMenuItems = @('EnCode', 'CopyPathToClipboard', 'new+', 'to_unix_to_windows')
 
 foreach ($item in $contextMenuItems) {
     Write-Host ""
@@ -123,16 +220,30 @@ foreach ($item in $contextMenuItems) {
 
 Restart-WindowsExplorer
 
+
+# ── Windows Terminal integration ─────────────────────────────────────────────
+
+Write-Host "`nConfiguring Windows Terminal..." -ForegroundColor Cyan
+Add-WindowsTerminalSafeUriScheme -Scheme 'vscode'
+
 # ── Final dialog ─────────────────────────────────────────────────────────────
+
+Add-Type -AssemblyName System.Windows.Forms
 
 if ($pathUpdated) {
     Write-Host "`nSetup complete. Restart your terminal for PATH changes to take effect." -ForegroundColor Cyan
-    Show-MessageBox `
-        -message "Setup complete.`n`nPATH has been updated — please restart your terminal for the changes to take effect." `
-        -title 'gt-devtools Setup' 
+    [System.Windows.Forms.MessageBox]::Show(
+        "Setup complete.`n`nPATH has been updated — please restart your terminal (e.g. ConEmu, Windows Terminal, or Command Prompt) for the changes to take effect.",
+        't2-devtools Setup',
+        [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Information
+    ) | Out-Null
 } else {
     Write-Host "`nSetup complete. Context menu entries updated." -ForegroundColor Cyan
-    Show-MessageBox `
-        -message "Setup complete. Context menu entries have been updated.`n`nPATH was already configured — no terminal restart needed." `
-        -title 'gt-devtools Setup'
+    [System.Windows.Forms.MessageBox]::Show(
+        "Setup complete. Context menu entries have been updated.`n`nPATH was already configured — no terminal restart needed.",
+        't2-devtools Setup',
+        [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Information
+    ) | Out-Null
 }
