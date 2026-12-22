@@ -165,10 +165,21 @@ if ((Test-DeveloperModeEnabled) -or (Test-IsElevated)) {
     }
 } else {
     Write-Warning "Developer Mode is not enabled and this session isn't elevated. Requesting elevation (you'll see a UAC prompt)..."
-    $scriptPath = ConvertTo-UncPath -Path $PSCommandPath
-    $argList = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$scriptPath`" -Target `"$resolvedTarget`" -Path `"$linkPath`""
+    $escapedLink = $linkPath.Replace("'", "''")
+    $escapedTarget = $resolvedTarget.Replace("'", "''")
+    $escapedParent = if ($parentDir) { $parentDir.Replace("'", "''") } else { '' }
+    $inner = "try {"
+    if ($parentDir) {
+        $inner += " [void][System.IO.Directory]::CreateDirectory('$escapedParent');"
+    }
+    $inner += " if (Test-Path -LiteralPath '$escapedLink') { throw 'A file or directory already exists at: $escapedLink' };"
+    $inner += " New-Item -ItemType SymbolicLink -Path '$escapedLink' -Target '$escapedTarget' -ErrorAction Stop | Out-Null"
+    $inner += "} catch { Write-Error `$_; exit 1 }"
+    $encoded = [Convert]::ToBase64String(
+        [Text.Encoding]::Unicode.GetBytes($inner)
+    )
     $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs `
-        -ArgumentList $argList -Wait -PassThru
+        -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -Wait -PassThru
     if ($null -eq $process) {
         Write-Error "Elevation was cancelled or the elevated process could not be started."
         exit 1
