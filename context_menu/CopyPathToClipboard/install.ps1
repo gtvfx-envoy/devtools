@@ -30,7 +30,7 @@ $entries = @(
         Name        = 'Copy As Path'
         DisplayName = 'Copy As Path'
         Command     = 'cmd.exe /d /c echo %V| clip'
-        Icon        = "$iconRoot\gt.ico"
+        Icon        = "$iconRoot\gtvfx.ico"
         Scopes      = @('Background')
     }
 )

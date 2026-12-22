@@ -3,13 +3,13 @@ from subprocess import CalledProcessError
 
 import envoy
 
-import gt.gitutils
-from gt.repl import changeWorkingDir, cmdProgress
+import gtvfx.gitutils
+from gtvfx.repl import changeWorkingDir, cmdProgress
 
 
 def cleanup_branches():
     """Runs the 'blgit cleanup' command on each local git repo."""
-    local_repos = gt.gitutils.getLocalRepos()
+    local_repos = gtvfx.gitutils.getLocalRepos()
     
     cleanup_cmd = ["engit", "cleanup"]
     

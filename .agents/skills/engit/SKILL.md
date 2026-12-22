@@ -1,6 +1,6 @@
 ---
 name: engit
-description: Perform versioning, changelog generation, release creation, bundle publishing, and repository management via the `engit` CLI. Use when bumping versions, creating GitHub releases, publishing bundles, generating changelogs, cleaning up repos, or pulling envoy bundles.
+description: Perform versioning, changelog generation, release creation, bundle publishing, repository management, local cross-repo dev links, and release-train orchestration via the `engit` CLI. Use when bumping versions, creating GitHub releases, publishing bundles, generating changelogs, cleaning up repos, pulling envoy bundles, linking a local Envoy checkout for development, or dispatching a downstream Prepare Release.
 license: Proprietary
 compatibility: Requires the `engit` CLI to be installed and on PATH. Requires git and a connected GitHub remote for release/publish operations.
 metadata:
@@ -11,7 +11,8 @@ metadata:
 
 ## When to Use This Skill
 * Managing versions, generating changelogs, creating releases, publishing bundles, cleaning up repos, or pulling envoy bundles via `engit`.
-* `engit` is the developer toolchain for envoy bundles — semantic versioning, GitHub releases, bundle publishing, and repository management.
+* Linking a local, unreleased Envoy checkout into this workspace for development (Rust `envoy-core` dependency or the Python API), or checking/advancing the Envoy release train across envoy/envoy_utils/despatch.
+* `engit` is the developer toolchain for envoy bundles — semantic versioning, GitHub releases, bundle publishing, repository management, local dev links, and release-train orchestration.
 
 ## Quick Reference
 
@@ -71,6 +72,22 @@ envoy --set-config stack=studio   # Resolves to latest published version
 ```powershell
 engit search "python"               # Search repos in configured orgs
 engit search "rust" --org my-org    # Scope to a specific org
+```
+
+### Local Cross-Repo Dev Links
+```powershell
+engit dev link rust ..\envoy        # Point envoy-core at a local Envoy checkout
+engit dev status                    # Show current Rust/Python dev-link state
+engit dev unlink rust               # Restore the published envoy-core pin
+engit dev link python ..\envoy      # Build/install a local Envoy Python dev bundle
+engit dev unlink python             # Remove the generated dev bundle
+```
+
+### Release-Train Orchestration
+```powershell
+engit release-train status                                                    # Status across envoy/envoy_utils/despatch
+engit release-train prepare-downstream --repo despatch --envoy-version 0.6.0 --dry-run
+engit release-train prepare-downstream --repo envoy_utils --envoy-version 0.6.0
 ```
 
 ## Error Handling
